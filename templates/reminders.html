@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Reminders · tekAnote{% endblock %}
+{% block content %}
+<main class="page">
+  <h2>Reminders</h2>
+  <p class="lead">
+    {% if nothing_open %}
+      Nothing is waiting on you. Anything you write shows up here until you tick it off.
+    {% else %}
+      {{ overdue_count }} overdue · {{ today_count }} due today · {{ starred_count }} marked important.
+    {% endif %}
+  </p>
+
+  {% for label, items, key in groups %}
+  <section class="card group {{ key }}">
+    <h3>{{ label }} <span class="count">{{ items|length }}</span></h3>
+    <ul class="reminders">
+      {% for e in items %}
+      <li class="reminder {% if e.important %}starred{% endif %}">
+        <form method="post" class="tick">
+          <input type="hidden" name="action" value="done" />
+          <input type="hidden" name="id" value="{{ e.id }}" />
+          <button title="Mark as done" aria-label="Mark as done">○</button>
+        </form>
+
+        <div class="body">
+          <p>{{ e.text }}</p>
+          <div class="meta">
+            <span class="cat">{{ e.category }}</span>
+            {% if e.when %}<span class="when {% if key == 'overdue' %}late{% endif %}">{{ e.when }}</span>{% endif %}
+            {% if e.due_at %}<a class="add-cal" href="{{ url_for('entry_ics', entry_id=e.id) }}">+ calendar</a>{% endif %}
+          </div>
+        </div>
+
+        <form method="post" class="star">
+          <input type="hidden" name="action" value="star" />
+          <input type="hidden" name="id" value="{{ e.id }}" />
+          <button title="{% if e.important %}Not important any more{% else %}Mark as important{% endif %}"
+                  aria-label="Mark as important" aria-pressed="{{ 'true' if e.important else 'false' }}">
+            {% if e.important %}★{% else %}☆{% endif %}
+          </button>
+        </form>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endfor %}
+
+  {% if done %}
+  <section class="card">
+    <h3>Just finished</h3>
+    <ul class="reminders">
+      {% for e in done %}
+      <li class="reminder is-done">
+        <form method="post" class="tick">
+          <input type="hidden" name="action" value="done" />
+          <input type="hidden" name="id" value="{{ e.id }}" />
+          <button title="Put it back" aria-label="Put it back">●</button>
+        </form>
+        <div class="body">
+          <p>{{ e.text }}</p>
+          <div class="meta"><span class="cat">{{ e.category }}</span></div>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+</main>
+{% endblock %}

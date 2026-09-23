@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block content %}
+<main class="capture-page">
+  <textarea id="note" placeholder="quiz SIA Mon 1pm" autofocus></textarea>
+</main>
+<script src="{{ url_for('static', filename='capture.js') }}"></script>
+{% endblock %}
