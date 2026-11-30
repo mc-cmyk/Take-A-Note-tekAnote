@@ -1,10 +1,14 @@
+import os
 import sqlite3
+from contextlib import closing
 from datetime import date, datetime, timedelta
+
+from urllib.parse import parse_qsl, urlsplit
 
 from flask import Flask, Response, g, jsonify, redirect, render_template, request, url_for
 
 app = Flask(__name__)
-DATABASE = "tekanote.db"
+DATABASE = os.environ.get("TEKANOTE_DB", "tekanote.db")
 CATEGORIES = ["Idea", "To remember", "Schedule", "Quiz", "Task"]
 KINDS = ["class", "work", "other"]
 DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -14,6 +18,7 @@ REMINDER_GROUPS = [("important", "Important"), ("overdue", "Overdue"), ("today",
                    ("week", "Next 7 days"), ("later", "Later"), ("undated", "No date yet")]
 ENTRY_MINUTES = 60      # how long a timed note is assumed to take
 MIN_SLOT_MINUTES = 30   # shorter gaps are not offered as free time
+NOTE_FILTERS = ("q", "category", "when", "from", "to", "status")
 
 
 # ---------- database ----------
@@ -33,7 +38,7 @@ def close_db(_exc):
 
 
 def init_db():
-    with sqlite3.connect(DATABASE) as db:
+    with closing(sqlite3.connect(DATABASE)) as db, db:  # commit, then close
         db.row_factory = sqlite3.Row
         db.execute("""
             CREATE TABLE IF NOT EXISTS entries (
@@ -84,6 +89,21 @@ def init_db():
                         (row["title"], row["kind"], day, row["start_time"], row["end_time"],
                          row["active_from"], row["active_to"], row["group_id"]),
                     )
+
+        # What the capture page guessed versus what the user actually saved, kept so the
+        # rules can be improved later. Only rows where the two differ are stored.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS suggestion_corrections (
+                id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+                entry_id           INTEGER,       -- the saved note; NULL once that note is deleted
+                original_text      TEXT NOT NULL,
+                predicted_category TEXT,          -- NULL when the note was left unclassified
+                actual_category    TEXT NOT NULL,
+                predicted_due_at   TEXT,
+                actual_due_at      TEXT,
+                created_at         TEXT NOT NULL
+            )
+        """)
 
         db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         db.execute("""
@@ -252,6 +272,48 @@ def reminders():
         starred_count=len(groups["important"]),
         done=[dict(r, when=when_label(r["due_at"])) for r in db.execute(
             "SELECT * FROM entries WHERE status = 'done' ORDER BY done_at DESC LIMIT 5").fetchall()],
+    )
+
+
+@app.route("/notes", methods=["GET", "POST"])
+def notes():
+    """Every note, searchable, with editing and deleting."""
+    if request.method == "POST":
+        entry_id = request.form.get("id", type=int)
+        action = request.form.get("action")
+        # Return to the same search; only its filters are carried, never an outside URL
+        kept = {k: v for k, v in parse_qsl(urlsplit(request.form.get("back") or "").query)
+                if k in NOTE_FILTERS and v}
+        error = None
+        if action == "delete" and entry_id:
+            delete_note(entry_id)
+        elif action == "save" and entry_id:
+            day = request.form.get("date") or ""
+            time = request.form.get("time") or ""
+            if time and not day:
+                error = "Add a date for that time, or clear the time."
+            else:
+                failed = apply_edit(entry_id, {
+                    "text": request.form.get("text"),
+                    "category": request.form.get("category"),
+                    "due_at": f"{day}T{time}" if day and time else day or None,
+                })
+                error = failed[0] if failed else None
+        if error:
+            return redirect(url_for("notes", **kept, error=error, edit=entry_id))
+        return redirect(url_for("notes", **kept))
+
+    rows = search_entries(request.args)
+    filters = {k: request.args.get(k, "") for k in NOTE_FILTERS}
+    return render_template(
+        "notes.html",
+        notes=[dict(r, when=when_label(r["due_at"])) for r in rows],
+        categories=CATEGORIES,
+        filters=filters,
+        filtered=any(filters.values()),
+        error=request.args.get("error"),
+        editing=request.args.get("edit", type=int),
+        back=url_for("notes", **{k: v for k, v in filters.items() if v}),
     )
 
 
@@ -441,7 +503,7 @@ def sleep():
 
 @app.post("/api/entries")
 def create_entry():
-    data = request.get_json(force=True)
+    data = request.get_json(force=True, silent=True) or {}
     text = (data.get("text") or "").strip()
     category = data.get("category")
     due_at = data.get("due_at") or None
@@ -453,13 +515,131 @@ def create_entry():
     if due_at and not valid_due(due_at):
         return jsonify(error="Invalid date."), 400
 
+    # What the page predicted. Older clients only send `suggested`, and garbage is dropped
+    # rather than refused: a bad prediction must never cost the user their note.
+    predicted = data.get("predicted_category", data.get("suggested"))
+    predicted = predicted if predicted in CATEGORIES else None
+    predicted_due = data.get("predicted_due_at") or None
+    if predicted_due and not valid_due(predicted_due):
+        predicted_due = None
+
     db = get_db()
+    now = datetime.now().isoformat(timespec="seconds")
     cur = db.execute(
         "INSERT INTO entries (text, category, suggested, due_at, created_at) VALUES (?, ?, ?, ?, ?)",
-        (text, category, data.get("suggested"), due_at, datetime.now().isoformat(timespec="seconds")),
+        (text, category, predicted, due_at, now),
     )
+    corrected = "predicted_category" in data and (predicted != category or predicted_due != due_at)
+    if corrected:
+        db.execute(
+            """INSERT INTO suggestion_corrections (entry_id, original_text, predicted_category,
+               actual_category, predicted_due_at, actual_due_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (cur.lastrowid, text, predicted, category, predicted_due, due_at, now),
+        )
     db.commit()
-    return jsonify(id=cur.lastrowid), 201
+    return jsonify(id=cur.lastrowid, corrected=corrected), 201
+
+
+@app.get("/api/entries")
+def list_entries():
+    rows = search_entries(request.args)
+    return jsonify(entries=[dict(r) for r in rows])
+
+
+@app.patch("/api/entries/<int:entry_id>")
+def update_entry(entry_id):
+    data = request.get_json(force=True, silent=True) or {}
+    error = apply_edit(entry_id, data)
+    if error:
+        return jsonify(error=error[0]), error[1]
+    row = get_db().execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone()
+    return jsonify(dict(row))
+
+
+@app.delete("/api/entries/<int:entry_id>")
+def delete_entry(entry_id):
+    # ?undo=1 is the capture page taking back a save it just made, so the correction
+    # recorded with it goes too. A note deleted later keeps its correction for the rules.
+    if not delete_note(entry_id, undo=request.args.get("undo") == "1"):
+        return jsonify(error="Not found."), 404
+    return "", 204
+
+
+def apply_edit(entry_id, data):
+    """Change any of text, category and due_at. Returns (message, status) on failure."""
+    db = get_db()
+    row = db.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone()
+    if row is None:
+        return "Not found.", 404
+
+    text = (data["text"] if "text" in data else row["text"]) or ""
+    text = text.strip()
+    category = data.get("category", row["category"])
+    due_at = (data["due_at"] or None) if "due_at" in data else row["due_at"]
+    if not text:
+        return "Text is required.", 400
+    if category not in CATEGORIES:
+        return "Unknown category.", 400
+    if due_at and not valid_due(due_at):
+        return "Invalid date.", 400
+
+    db.execute("UPDATE entries SET text = ?, category = ?, due_at = ? WHERE id = ?",
+               (text, category, due_at, entry_id))
+    db.commit()
+    return None
+
+
+def delete_note(entry_id, undo=False):
+    db = get_db()
+    cur = db.execute("DELETE FROM entries WHERE id = ?", (entry_id,))
+    if not cur.rowcount:
+        return False
+    if undo:
+        db.execute("DELETE FROM suggestion_corrections WHERE entry_id = ?", (entry_id,))
+    else:
+        db.execute("UPDATE suggestion_corrections SET entry_id = NULL WHERE entry_id = ?", (entry_id,))
+    db.commit()
+    return True
+
+
+def search_entries(args):
+    """Every word of q must appear in the note; category and a date range narrow it further."""
+    where, params = [], []
+    for word in (args.get("q") or "").split():
+        escaped = word.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        where.append("text LIKE ? ESCAPE '!'")
+        params.append(f"%{escaped}%")
+    if args.get("category") in CATEGORIES:
+        where.append("category = ?")
+        params.append(args["category"])
+    when = args.get("when")
+    if when == "undated":
+        where.append("due_at IS NULL")
+    elif when == "dated":
+        where.append("due_at IS NOT NULL")
+    if valid_day(args.get("from")):
+        where.append("due_at >= ?")
+        params.append(args["from"])
+    if valid_day(args.get("to")):
+        where.append("due_at < ?")  # inclusive of the whole 'to' day
+        params.append((date.fromisoformat(args["to"]) + timedelta(days=1)).isoformat())
+    if args.get("status") in ("planned", "done"):
+        where.append("status = ?")
+        params.append(args["status"])
+
+    sql = "SELECT * FROM entries"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY due_at IS NULL, due_at DESC, created_at DESC LIMIT 200"
+    return get_db().execute(sql, params).fetchall()
+
+
+def valid_day(value):
+    try:
+        date.fromisoformat(value or "")
+        return len(value) == 10
+    except ValueError:
+        return False
 
 
 # ---------- calendar export (.ics) ----------

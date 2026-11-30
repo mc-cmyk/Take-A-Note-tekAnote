@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}Notes · tekAnote{% endblock %}
+{% block content %}
+<main class="page">
+  <h2>Notes</h2>
+  <p class="lead">Search everything you've written, fix a category or date, or delete what you don't need.</p>
+
+  <form class="card form search" method="get" role="search" aria-label="Search notes">
+    <label class="grow">Search
+      <input type="search" name="q" value="{{ filters.q }}" placeholder="words in the note" />
+    </label>
+    <label>Category
+      <select name="category">
+        <option value="">Any</option>
+        {% for c in categories %}<option {% if filters.category == c %}selected{% endif %}>{{ c }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Date
+      <select name="when">
+        <option value="">Any</option>
+        <option value="dated" {% if filters.when == 'dated' %}selected{% endif %}>Has a date</option>
+        <option value="undated" {% if filters.when == 'undated' %}selected{% endif %}>No date</option>
+      </select>
+    </label>
+    <label>From <input type="date" name="from" value="{{ filters.from }}" /></label>
+    <label>To <input type="date" name="to" value="{{ filters.to }}" /></label>
+    <label>Status
+      <select name="status">
+        <option value="">Any</option>
+        <option value="planned" {% if filters.status == 'planned' %}selected{% endif %}>Open</option>
+        <option value="done" {% if filters.status == 'done' %}selected{% endif %}>Done</option>
+      </select>
+    </label>
+    <button class="btn primary">Search</button>
+    {% if filtered %}<a class="btn" href="{{ url_for('notes') }}">Clear</a>{% endif %}
+  </form>
+
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+
+  <p class="notice" aria-live="polite">
+    {{ notes|length }} note{{ '' if notes|length == 1 else 's' }}{% if filtered %} found{% endif %}{% if notes|length == 200 %} (showing the first 200){% endif %}.
+  </p>
+
+  {% if notes %}
+  <ul class="card reminders note-list">
+    {% for n in notes %}
+    <li class="reminder {% if n.status == 'done' %}is-done{% endif %}">
+      <div class="body">
+        <p>{{ n.text }}</p>
+        <div class="meta">
+          <span class="cat">{{ n.category }}</span>
+          {% if n.when %}<span class="when">{{ n.when }}</span>{% else %}<span class="muted">No date</span>{% endif %}
+        </div>
+
+        <details class="edit" {% if editing == n.id %}open{% endif %}>
+          <summary>Edit</summary>
+          <form method="post" class="form">
+            <input type="hidden" name="id" value="{{ n.id }}" />
+            <input type="hidden" name="back" value="{{ back }}" />
+            <label class="grow">Text
+              <textarea name="text" rows="2" required>{{ n.text }}</textarea>
+            </label>
+            <label>Category
+              <select name="category">
+                {% for c in categories %}<option {% if n.category == c %}selected{% endif %}>{{ c }}</option>{% endfor %}
+              </select>
+            </label>
+            <label>Date <input type="date" name="date" value="{{ (n.due_at or '')[:10] }}" /></label>
+            <label>Time <input type="time" name="time" value="{{ n.due_at[11:16] if n.due_at and 'T' in n.due_at else '' }}" /></label>
+            <button class="btn primary" name="action" value="save">Save</button>
+            <button class="btn danger" name="action" value="delete"
+                    onclick="return confirm('Delete this note for good?')">Delete</button>
+          </form>
+        </details>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</main>
+{% endblock %}

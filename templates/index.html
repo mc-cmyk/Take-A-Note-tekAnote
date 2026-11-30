@@ -1,7 +1,57 @@
 {% extends "base.html" %}
 {% block content %}
 <main class="capture-page">
-  <textarea id="note" placeholder="quiz SIA Mon 1pm" autofocus></textarea>
+  <form id="capture" class="capture" novalidate>
+    <label for="note" class="sr-only">New note</label>
+    <textarea id="note" placeholder="Write or paste a note..." autofocus
+              aria-describedby="capture-keys"></textarea>
+
+    <!-- What the app read from the note. Suggested values are shown dashed until the user confirms or saves. -->
+    <section id="preview" class="suggest" aria-labelledby="suggest-title">
+      <div class="suggest-head">
+        <h2 id="suggest-title">Smart suggestion</h2>
+        <span id="confidence" class="badge" data-level="" aria-live="polite"></span>
+      </div>
+
+      <div class="suggest-grid">
+        <label for="category" class="row-label">Category</label>
+        <div class="row-field" id="category-field">
+          <select id="category" aria-describedby="cat-reason">
+            <option value="">Choose…</option>
+            {% for c in categories %}<option value="{{ c }}">{{ c }}</option>{% endfor %}
+          </select>
+          <span id="cat-reason" class="reason"></span>
+        </div>
+
+        <label for="due-date" class="row-label">Date</label>
+        <div class="row-field" id="date-field">
+          <input type="date" id="due-date" aria-describedby="date-source" />
+          <span id="date-source" class="reason"></span>
+        </div>
+
+        <label for="due-time" class="row-label">Time</label>
+        <div class="row-field" id="time-field">
+          <input type="time" id="due-time" aria-describedby="time-source" />
+          <span id="time-source" class="reason"></span>
+        </div>
+      </div>
+
+      <p id="when-warning" class="warning" hidden></p>
+
+      <div class="suggest-foot">
+        <p id="capture-keys" class="keys">
+          <kbd>Enter</kbd> save · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line · <kbd>Esc</kbd> back to note
+        </p>
+        <div class="actions">
+          <button type="button" id="reset" class="btn" hidden>Use suggestion</button>
+          <button type="submit" class="btn primary save">Save <span aria-hidden="true">↵</span></button>
+        </div>
+      </div>
+    </section>
+
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+  </form>
 </main>
+<script src="{{ url_for('static', filename='parser.js') }}"></script>
 <script src="{{ url_for('static', filename='capture.js') }}"></script>
 {% endblock %}
